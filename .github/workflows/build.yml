@@ -16,29 +16,42 @@ jobs:
     name: Find current Ruby releases
     runs-on: ubuntu-24.04
     outputs:
-      rubies: ${{ steps.releases.outputs.rubies }}
+      pending: ${{ steps.releases.outputs.pending }}
       latest: ${{ steps.releases.outputs.latest }}
     steps:
-      - name: Find the latest two stable releases
+      - name: Find stable releases that need assets
         id: releases
         env:
           GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
           rubies=$(gh api repos/ruby/ruby/releases --jq \
             '[.[] | select(.draft == false and .prerelease == false) | .name | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))][0:2]')
           test "$(jq length <<<"$rubies")" -eq 2
-          echo "rubies=$(jq -c . <<<"$rubies")" >> "$GITHUB_OUTPUT"
+          pending=$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases?per_page=100" |
+            jq -c --argjson rubies "$rubies" '
+              [.[][] | select(.draft == false) | {key: .tag_name, value: [.assets[].name]}]
+              | from_entries as $assets
+              | [$rubies[] as $ruby
+                 | [("generic", "x86_64-v3", "x86_64-v4")
+                    | "ruby-\($ruby)-linux-\(.).tar.gz"
+                    | ., (. + ".sha256")] as $expected
+                 | select(($expected - ($assets[$ruby] // [])) != [])
+                 | $ruby]')
+          echo "Ruby versions missing release assets: $pending"
+          echo "pending=$pending" >> "$GITHUB_OUTPUT"
           echo "latest=$(jq -r '.[0]' <<<"$rubies")" >> "$GITHUB_OUTPUT"
 
   build:
     name: Ruby ${{ matrix.ruby }} (${{ matrix.tier }})
     needs: discover
+    if: needs.discover.outputs.pending != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        ruby: ${{ fromJSON(needs.discover.outputs.rubies) }}
+        ruby: ${{ fromJSON(needs.discover.outputs.pending) }}
         tier:
           - generic
           - x86_64-v3
@@ -114,7 +127,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ruby: ${{ fromJSON(needs.discover.outputs.rubies) }}
+        ruby: ${{ fromJSON(needs.discover.outputs.pending) }}
 
     steps:
       - name: Download packages
