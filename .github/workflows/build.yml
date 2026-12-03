@@ -155,9 +155,20 @@ jobs:
           # Only the newest Ruby release is marked as the latest release.
           if [ "$RUBY_VERSION" = "$LATEST_RUBY_VERSION" ]; then latest_flag=--latest=true; else latest_flag=--latest=false; fi
 
-          if gh release view "$RUBY_VERSION" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          if existing_assets=$(gh release view "$RUBY_VERSION" -R "$GITHUB_REPOSITORY" \
+            --json assets --jq '.assets[].name'); then
+            missing_assets=()
+            for file in ./*.tar.gz ./*.sha256; do
+              if ! grep -Fxq -- "${file#./}" <<<"$existing_assets"; then
+                missing_assets+=("$file")
+              fi
+            done
+            if [ "${#missing_assets[@]}" -eq 0 ]; then
+              echo "Release $RUBY_VERSION already has all assets."
+              exit 0
+            fi
+            gh release upload "$RUBY_VERSION" -R "$GITHUB_REPOSITORY" "${missing_assets[@]}"
             gh release edit "$RUBY_VERSION" -R "$GITHUB_REPOSITORY" --notes-file notes.md "$latest_flag"
-            gh release upload "$RUBY_VERSION" -R "$GITHUB_REPOSITORY" --clobber ./*.tar.gz ./*.sha256
           else
             gh release create "$RUBY_VERSION" -R "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" --title "Ruby $RUBY_VERSION" "$latest_flag" \
